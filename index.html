@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#030a12">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<title>Magazzino · La Baronessa</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icona-192.png">
+<link rel="apple-touch-icon" href="icona-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700;900&family=Rajdhani:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="sfondo" aria-hidden="true"></div>
+<div class="scansione" aria-hidden="true"></div>
+
+<header class="testata">
+  <span class="targa"><img class="logo" src="logo.png" alt="La Baronessa"></span>
+  <div class="testata-dx">
+    <span class="rete" id="rete" role="status"></span>
+    <span class="ruolo" id="ruolo">CONTA</span>
+  </div>
+</header>
+
+<main id="vista" aria-live="polite">
+  <div class="caricamento"><div class="anello-car"></div><p>Avvio del sistema…</p></div>
+</main>
+
+<div class="fondo" id="fondo">
+  <button class="cta" id="cta" type="button" hidden>CHIUDI LA GIORNATA</button>
+  <nav class="schede" id="schede" role="tablist"></nav>
+</div>
+
+<div class="avvisi" id="avvisi" aria-live="assertive"></div>
+<dialog class="finestra" id="finestra"></dialog>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>
