@@ -48,31 +48,34 @@ export function mezzeDaColli(colli) {
 /** @param {Set<number>|number[]|undefined} saltate @param {number} i */
 const saltataIn = (saltate, i) => (saltate instanceof Set ? saltate.has(i) : (saltate ?? []).includes(i));
 const mezzeValide = (m) => Number.isInteger(m) && m >= 1;
+/** Riga con un prodotto: esistente (prodottoId) o nuovo da creare (nome non vuoto). */
+const abbinata = (r) => r.prodottoId != null || (typeof r.nuovo === "string" && r.nuovo.trim() !== "");
 
 /**
- * Righe da chiedere una per volta («Quante casse di …?»): abbinate a un prodotto, non saltate, senza casse valide.
- * Indici nell'ordine delle righe.
- * @param {{prodottoId: number|null, mezze: number|null}[]} righe
+ * Righe da chiedere una per volta («Quante casse di …?»): abbinate a un prodotto (anche nuovo), non saltate,
+ * senza casse valide. Indici nell'ordine delle righe.
+ * @param {{prodottoId: number|null, mezze: number|null, nuovo?: string|null}[]} righe
  * @param {Set<number>|number[]} [saltate]
  */
 export function righeDaChiedere(righe, saltate = []) {
   const out = [];
   righe.forEach((r, i) => {
-    if (!saltataIn(saltate, i) && r.prodottoId != null && !mezzeValide(r.mezze)) out.push(i);
+    if (!saltataIn(saltate, i) && abbinata(r) && !mezzeValide(r.mezze)) out.push(i);
   });
   return out;
 }
 
 /**
- * «CONFERMA TUTTO» si accende solo se ogni riga è saltata o abbinata con casse valide, e almeno una resta.
- * @param {{prodottoId: number|null, mezze: number|null}[]} righe
+ * «CONFERMA TUTTO» si accende solo se ogni riga è saltata o abbinata (anche a un prodotto nuovo) con casse valide,
+ * e almeno una resta.
+ * @param {{prodottoId: number|null, mezze: number|null, nuovo?: string|null}[]} righe
  * @param {Set<number>|number[]} [saltate]
  */
 export function prontaPerConferma(righe, saltate = []) {
   let attive = 0;
   for (const [i, r] of righe.entries()) {
     if (saltataIn(saltate, i)) continue;
-    if (r.prodottoId == null || !mezzeValide(r.mezze)) return false;
+    if (!abbinata(r) || !mezzeValide(r.mezze)) return false;
     attive++;
   }
   return attive > 0;

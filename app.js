@@ -11,7 +11,7 @@ import {
   validaPreparato, validaProdotto, visibili,
 } from "./titolare.js";
 import {
-  cercaProdotti, estraiChiave, giorniTra, idOpFattura, mezzeDaColli, nomePulito, prontaPerConferma, righeDaChiedere,
+  cercaProdotti, estraiChiave, giorniTra, idOpFattura, mezzeDaColli, prontaPerConferma, righeDaChiedere,
   spostaData,
 } from "./utili.js";
 
@@ -914,7 +914,6 @@ const F = {
   invio: false, // /fattura/conferma in viaggio
   domanda: null, // { i, mezze } finestra «Quante casse»
   scelta: null, // { i } finestra di scelta del prodotto
-  reparto: null, // reparto scelto per il prodotto nuovo
 };
 
 const salvaFatt = () => salva("mag-fattura", S.fatt);
@@ -934,6 +933,9 @@ function controllaFattura() {
 const fatturaInCorso = () => F.fase !== null || (S.fatt !== null && S.fatt.fase !== "esito");
 const saltateDi = (righe) => righe.flatMap((r, i) => (r.saltata ? [i] : []));
 const testoLetto = (r) => r.testi.join(" + ");
+/** Nome da mostrare: il prodotto scelto, oppure il nome del prodotto nuovo. */
+const nomeRiga = (r) => r.nome ?? r.nuovo ?? null;
+const eNuova = (r) => r.prodottoId == null && typeof r.nuovo === "string";
 
 /** Prodotti fra cui scegliere: tutto il catalogo di /stato (anche spenti, senza costi), per entrambi i ruoli. */
 function prodottiScelta() {
@@ -1146,6 +1148,10 @@ async function leggiFatturaFoto() {
       cambiata: false,
       // abbinamento proposto dal server, per tenerlo fra le scelte anche se spento
       letto: p.prodottoId == null ? null : { prodottoId: p.prodottoId, nome: p.nome, spento: !!p.spento },
+      // nessun prodotto simile in anagrafica: si crea alla conferma con questo nome (modificabile dal titolare)
+      motivo: p.motivo ?? null,
+      nuovo: p.prodottoId == null && p.motivo === "nuovo" && p.nomeProposto ? p.nomeProposto : null,
+      nomeProposto: p.nomeProposto ?? null,
     })),
     corpo: null, // corpo dell'ultima conferma tentata (si riprova identico)
     incerto: false,
@@ -1184,12 +1190,12 @@ function chiediCasse(i) {
   F.domanda = { i, mezze: Number.isInteger(r.mezze) && r.mezze >= 1 ? r.mezze : 2 };
   apriFinestra(`<div class="domanda">
     <p class="contatore-d">${quante.length > 1 && pos >= 0 ? `RIGA SENZA COLLI ${num(pos + 1)} DI ${num(quante.length)}` : "RIGA SENZA COLLI"}</p>
-    <h2 tabindex="-1" autofocus>Quante casse di ${esc(r.nome)}?</h2>
+    <h2 tabindex="-1" autofocus>Quante casse di ${esc(nomeRiga(r))}?</h2>
     <p class="letto-d">${r.kg != null ? `fattura: <b>${num(kgTesto(r.kg).replace(/,00$/, ""))}</b> kg` : "fattura: kg non letti"}<br><small>${esc(testoLetto(r))}</small></p>
     <div class="passo gigante">
-      <button class="tondo" type="button" data-azione="fatt-d-meno" aria-label="Mezza cassa in meno di ${esc(r.nome)}">−</button>
+      <button class="tondo" type="button" data-azione="fatt-d-meno" aria-label="Mezza cassa in meno di ${esc(nomeRiga(r))}">−</button>
       <span class="valore" id="v-domanda" aria-live="polite">${num(mezzeTesto(F.domanda.mezze))}</span>
-      <button class="tondo" type="button" data-azione="fatt-d-piu" aria-label="Mezza cassa in più di ${esc(r.nome)}">+</button>
+      <button class="tondo" type="button" data-azione="fatt-d-piu" aria-label="Mezza cassa in più di ${esc(nomeRiga(r))}">+</button>
     </div>
     <p class="unita-d" id="u-domanda">${F.domanda.mezze === 2 ? "cassa" : "casse"}</p>
     <div class="fila"><button class="secondario rosso" type="button" data-azione="fatt-d-salta">SALTA RIGA</button>
@@ -1199,7 +1205,6 @@ function chiediCasse(i) {
 function scegliProdotto(i) {
   const r = S.fatt.righe[i];
   const lista = prodottiScelta().sort((a, b) => a.nome.localeCompare(b.nome, "it"));
-  const proposta = nomePulito(r.testi[0] ?? "");
   // ricerca vuota: nessun suggerimento «simile» che spinga verso il prodotto sbagliato (e un alias sbagliato)
   const visibili = new Set(lista.map((p) => p.id));
   F.domanda = null;
@@ -1211,7 +1216,10 @@ function scegliProdotto(i) {
     <div class="opzioni" id="opzioni">${lista.map((p) => `<button class="opzione${p.id === r.prodottoId ? " scelta-ora" : ""}" type="button" data-azione="fatt-sel" data-id="${p.id}"${visibili.has(p.id) ? "" : " hidden"} aria-label="Scegli ${esc(p.nome)}">
         <span>${esc(p.nome)}</span>${p.attivo ? "" : '<span class="etichetta">SPENTO</span>'}</button>`).join("")}</div>
     <p class="vuoto-testo" id="nessun-prodotto"${visibili.size ? " hidden" : ""}>Nessun prodotto con questo nome.</p>
-    ${titolare() && proposta ? `<button class="secondario verde largo crea-p" type="button" data-azione="fatt-crea">+ CREA PRODOTTO «${esc(proposta)}»</button>` : ""}
+    ${r.nomeProposto
+      ? `<button class="secondario verde largo crea-p" type="button" data-azione="fatt-tieni-nuovo" data-n="${i}">${
+        r.motivo === "nuovo" ? "NUOVO PRODOTTO" : "NON C'È: CREA"} «${esc(r.nomeProposto)}»</button>`
+      : ""}
     <div class="fila"><button class="secondario" type="button" data-azione="annulla">ANNULLA</button>
       <button class="secondario rosso" type="button" data-azione="fatt-salta" data-n="${i}">SALTA RIGA</button></div></div>`);
 }
@@ -1226,6 +1234,13 @@ function filtraScelta(q) {
 
 document.addEventListener("input", (e) => {
   if (e.target.id === "cerca-prodotto") filtraScelta(e.target.value);
+  if (e.target.dataset?.nuovo !== undefined && S.fatt?.fase === "revisione" && titolare()) {
+    // nome del prodotto nuovo: si salva a ogni tasto senza ridisegnare (la tastiera resta aperta)
+    S.fatt.righe[Number(e.target.dataset.nuovo)].nuovo = e.target.value.slice(0, 60);
+    salvaFatt();
+    const b = $('[data-azione="fatt-conferma"]');
+    if (b && !S.fatt.corpo) b.disabled = !prontaPerConferma(S.fatt.righe, saltateDi(S.fatt.righe)) || F.invio;
+  }
 });
 
 /** Assegna il prodotto alla riga; le altre righe ancora da abbinare con lo stesso testo prendono la stessa scelta. */
@@ -1233,11 +1248,12 @@ function assegna(i, prodotto) {
   const f = S.fatt;
   const r = f.righe[i];
   const stesso = (x) => x.testi.map((t) => t.trim().toUpperCase()).join("|");
-  const gemelle = r.prodottoId == null
-    ? f.righe.filter((x, k) => k !== i && x.prodottoId == null && !x.saltata && stesso(x) === stesso(r))
+  const gemelle = r.prodottoId == null && !eNuova(r)
+    ? f.righe.filter((x, k) => k !== i && x.prodottoId == null && !eNuova(x) && !x.saltata && stesso(x) === stesso(r))
     : [];
   for (const x of [r, ...gemelle]) {
     x.prodottoId = prodotto.id;
+    x.nuovo = null;
     x.nome = prodotto.nome;
     x.spento = !prodotto.attivo;
     x.cambiata = true;
@@ -1247,53 +1263,6 @@ function assegna(i, prodotto) {
   if (gemelle.length) {
     avviso(`${prodotto.nome}: assegnato anche ${gemelle.length === 1 ? "all'altra riga uguale" : `alle altre ${gemelle.length} righe uguali`}.`);
   }
-}
-
-function formCrea(i) {
-  const r = S.fatt.righe[i];
-  const reparti = [...new Set((S.T.prodotti ?? []).map((p) => p.reparto))].sort();
-  const conta = (x) => (S.T.prodotti ?? []).filter((p) => p.reparto === x).length;
-  F.reparto = reparti.includes(F.reparto) ? F.reparto : [...reparti].sort((a, b) => conta(b) - conta(a))[0] ?? "frutta";
-  if (!reparti.includes(F.reparto)) reparti.push(F.reparto);
-  F.scelta = { i, crea: true };
-  apriFinestra(`<form id="form-crea" class="scheda-form" novalidate>
-    <h2 tabindex="-1" autofocus>NUOVO PRODOTTO</h2>
-    <p class="sotto">Dalla fattura: ${esc(testoLetto(r))}</p>
-    <label class="campo"><span>Nome</span><input name="nome" type="text" value="${esc(nomePulito(r.testi[0] ?? ""))}" autocomplete="off" required></label>
-    <div class="campo"><span>Reparto</span><div class="interruttore largo" role="group" aria-label="Reparto">
-      ${reparti.map((x) => `<button type="button" data-azione="fatt-reparto" data-o="${esc(x)}" aria-pressed="${x === F.reparto}">${esc(x.toUpperCase())}</button>`).join("")}
-    </div></div>
-    <p class="aiuto">Nasce spento (fuori dalla conta): accendilo e fissa soglia e livello pieno in Gestione.</p>
-    <p class="errore-campo" id="errore-form" role="alert" hidden></p>
-    <div class="fila"><button class="secondario" type="button" data-azione="fatt-scegli" data-n="${i}">INDIETRO</button>
-      <button class="cta piccola" type="submit">CREA E SCEGLI</button></div>
-  </form>`);
-}
-
-async function creaProdottoFattura(form) {
-  const i = F.scelta?.i;
-  if (i == null || !S.fatt || !titolare()) return;
-  const nome = form.elements.nome.value.trim().replace(/\s+/g, " ");
-  if (nome === "") return erroreForm("Scrivi il nome del prodotto.");
-  const bottone = form.querySelector('[type="submit"]');
-  if (bottone.disabled) return;
-  bottone.disabled = true;
-  // soglia 0 e pieno 2 (mezze): il server vuole pieno > soglia; spento finché il titolare non lo accende
-  const ok = await scriviT("prodotti", { nome, reparto: F.reparto, soglia: 0, pieno: 2, attivo: false });
-  bottone.disabled = false;
-  if (!ok?.prodotto) return;
-  if (S.T.prodotti) S.T.prodotti.push(ok.prodotto);
-  if (S.stato.catalogo) {
-    S.stato.catalogo.push({ id: ok.prodotto.id, nome: ok.prodotto.nome, reparto: ok.prodotto.reparto, attivo: ok.prodotto.attivo });
-    salva("mag-stato", S.stato);
-  }
-  invalidaT();
-  F.scelta = null;
-  $("#finestra").close();
-  assegna(i, ok.prodotto);
-  avviso(`${ok.prodotto.nome} creato (spento): accendilo in Gestione quando vuoi contarlo.`);
-  disegna();
-  prossimaDomanda();
 }
 
 // ---------------------------------------------------------------- conferma
@@ -1307,7 +1276,7 @@ async function confermaFattura() {
       data: f.data,
       righe: f.righe.flatMap((r, i) =>
         r.saltata ? [] : [{
-          prodottoId: r.prodottoId,
+          ...(eNuova(r) ? { nuovo: { nome: r.nuovo.trim().replace(/\s+/g, " ") } } : { prodottoId: r.prodottoId }),
           mezze: r.mezze, // i colli per il costo li ricava il server dalle casse confermate
           testi: r.testi,
           chiave: r.chiave,
@@ -1347,18 +1316,30 @@ async function confermaFattura() {
   const d = r.dati;
   const disc = new Set((d.discordanti ?? []).map((x) => x.idOp));
   const fatte = f.corpo.righe.filter((x) => !disc.has(x.idOp));
-  const nomi = new Map(f.righe.filter((x) => !x.saltata).map((x) => [x.prodottoId, x.nome]));
+  // righe nuove raggruppate per nome (il server riusa lo stesso prodotto), le altre per prodotto
+  const chiaveDi = (x) => (x.nuovo ? `n:${x.nuovo.nome.toLowerCase()}` : `p:${x.prodottoId}`);
+  const nomi = new Map(f.corpo.righe.map((x) => [chiaveDi(x), x.nuovo ? x.nuovo.nome : nomeProdotto(x.prodottoId) ??
+    f.righe.find((y) => y.prodottoId === x.prodottoId)?.nome ?? ""]));
   const perProdotto = new Map();
-  for (const x of fatte) perProdotto.set(x.prodottoId, (perProdotto.get(x.prodottoId) ?? 0) + x.mezze);
-  const spenti = [...perProdotto.keys()].filter((id) => spentoDi({ prodottoId: id, spento: f.righe.find((x) => x.prodottoId === id)?.spento })).length;
+  for (const x of fatte) perProdotto.set(chiaveDi(x), (perProdotto.get(chiaveDi(x)) ?? 0) + x.mezze);
+  // prodotti davvero creati dal server (su un ritento la lista è vuota: erano già stati creati)
+  const nuovi = (d.creati ?? []).map((x) => x.nome);
+  const creatiMin = new Set(nuovi.map((x) => x.toLowerCase()));
+  const spenti = fatte.filter((x) => !x.nuovo).map((x) => x.prodottoId).filter((id, k, v) => v.indexOf(id) === k)
+    .filter((id) => spentoDi({ prodottoId: id, spento: f.righe.find((x) => x.prodottoId === id)?.spento })).length;
   f.fase = "esito";
   f.incerto = false;
   f.esito = {
-    prodotti: [...perProdotto].map(([id, mezze]) => ({ nome: nomi.get(id) ?? "", mezze })),
+    prodotti: [...perProdotto].map(([k, mezze]) => ({
+      nome: nomi.get(k) ?? "",
+      mezze,
+      nuovo: creatiMin.has((nomi.get(k) ?? "").toLowerCase()),
+    })),
     ripetuti: d.ripetuti ?? 0,
     costi: titolare() ? d.costiAggiornati ?? 0 : null,
-    discordanti: (d.discordanti ?? []).map((x) => nomi.get(x.prodottoId) ?? "prodotto"),
+    discordanti: (d.discordanti ?? []).map((x) => nomeProdotto(x.prodottoId) ?? "prodotto"),
     spenti,
+    nuovi,
   };
   ricordaFattura(f.impronta);
   salvaFatt();
@@ -1370,7 +1351,7 @@ async function confermaFattura() {
   }
   disegna();
   scrollTo({ top: 0 });
-  await caricaArrivi();
+  await Promise.all([caricaArrivi(), caricaStato()]); // il catalogo ora comprende i prodotti nuovi
   if (titolare()) caricaSezione();
 }
 
@@ -1399,8 +1380,10 @@ function testaFattura() {
         ${e.spenti ? `<small class="spenti-n">${titolare()
           ? `(${e.spenti} ${e.spenti === 1 ? "spento: accendilo" : "spenti: accendili"} in Gestione per vederli nella conta)`
           : `(${e.spenti} ${e.spenti === 1 ? "prodotto ancora spento" : "prodotti ancora spenti"}: avvisa Raffaele)`}</small>` : ""}</div></div>
+      ${e.nuovi?.length ? `<div class="pannello nuovi-p"><h3>Nuovi prodotti aggiunti</h3><p>${esc(e.nuovi.join(", "))}.</p>
+        <p class="mini">${titolare() ? "Impostali in Gestione (reparto, soglia, livello pieno): sono spenti, fuori dalla conta." : "Sono spenti e fuori dalla conta: avvisa Raffaele."}</p></div>` : ""}
       <div class="pannello verde"><h3>Dalla fattura</h3>${
-      e.prodotti.map((p) => `<div class="linea"><span>${esc(p.nome)}</span><b>${mezzeCasse(p.mezze)}</b></div>`).join("")
+      e.prodotti.map((p) => `<div class="linea"><span>${esc(p.nome)}${p.nuovo ? ' <span class="tag-nuovo">NUOVO</span>' : ""}</span><b>${mezzeCasse(p.mezze)}</b></div>`).join("")
     }${e.costi ? `<p class="mini" style="margin-top:8px">Costo a cassa aggiornato da <b>${num(e.costi)}</b> ${e.costi === 1 ? "riga" : "righe"} con importo.</p>` : ""}
       ${e.ripetuti ? `<p class="mini">${num(e.ripetuti)} già registrati prima: nessun doppione.</p>` : ""}</div>
       ${e.discordanti.length ? `<div class="pannello arancio"><h3>Non registrati</h3><p>${esc(e.discordanti.join(", "))}: questa fattura era già stata confermata con altri numeri. Controlla gli arrivi qui sotto.</p></div>` : ""}
@@ -1454,13 +1437,15 @@ function vistaRevisione(sotto) {
   const f = S.fatt;
   const bloccata = f.fase === "invio";
   const saltate = saltateDi(f.righe);
-  const daAbbinare = f.righe.filter((r) => !r.saltata && r.prodottoId == null).length;
+  const daAbbinare = f.righe.filter((r) => !r.saltata && r.prodottoId == null && !eNuova(r)).length;
+  const nuove = f.righe.filter((r) => !r.saltata && eNuova(r)).length;
   const senzaCasse = righeDaChiedere(f.righe, saltate).length;
   const pronta = prontaPerConferma(f.righe, saltate);
   const attive = f.righe.filter((r) => !r.saltata);
   const lette = attive.reduce((s, r) => s + (Number.isInteger(r.mezze) ? r.mezze : 0), 0) / 2;
   const diverso = f.totaleColli !== null && Math.abs(lette - f.totaleColli) > 1e-9;
-  const prodotti = new Set(attive.filter((r) => r.prodottoId != null).map((r) => r.prodottoId)).size;
+  const prodotti = new Set(attive.filter((r) => r.prodottoId != null || eNuova(r))
+    .map((r) => (eNuova(r) ? `n:${r.nuovo.trim().toLowerCase()}` : r.prodottoId))).size;
   const casseT = (m) => mezzeTesto(m);
   const righe = f.righe.map((r, i) => {
     const imp = F.importi[i];
@@ -1470,9 +1455,11 @@ function vistaRevisione(sotto) {
         <span class="etichetta">SALTATA</span>
         <button class="secondario fioco" type="button" data-azione="fatt-ripristina" data-n="${i}" ${bloccata ? "disabled" : ""} aria-label="Ripristina la riga ${esc(testoLetto(r))}">RIPRISTINA</button></div></div>`;
     }
-    const nessuna = r.prodottoId == null;
-    const verifica = !nessuna && (r.certezza === "nome" || r.cambiata);
-    const classe = nessuna ? " da-abbinare" : !Number.isInteger(r.mezze) ? " sotto-soglia" : "";
+    const nuova = eNuova(r);
+    const nessuna = r.prodottoId == null && !nuova;
+    const verifica = !nessuna && (r.certezza === "nome" || r.cambiata || nuova);
+    const classe = nessuna ? " da-abbinare" : nuova ? " nuova" : !Number.isInteger(r.mezze) ? " sotto-soglia" : "";
+    const nomeR = nomeRiga(r) ?? testoLetto(r);
     const sotto = [
       r.kg != null ? `${num(kgTesto(r.kg).replace(/,00$/, ""))} kg` : null,
       imp?.importo != null ? `${euro(imp.importo)}` : null,
@@ -1480,18 +1467,24 @@ function vistaRevisione(sotto) {
     ].filter(Boolean).join(" · ");
     return `<div class="voce fatt${classe}" style="--i:${i}">
       <div class="riga">
-        <button class="nome" type="button" data-azione="fatt-scegli" data-n="${i}" ${bloccata ? "disabled" : ""}
+        ${nuova ? `<div class="nome nuovo-n"><span class="tag-nuovo">NUOVO PRODOTTO</span>
+          ${titolare() && !bloccata
+            ? `<input class="nome-nuovo" type="text" data-nuovo="${i}" value="${esc(r.nuovo)}" maxlength="60" autocomplete="off" aria-label="Nome del prodotto nuovo per ${esc(testoLetto(r))}">`
+            : `<b>${esc(r.nuovo)}</b>`}
+          <i class="letto">${esc(testoLetto(r))}</i>
+          <i class="dati-f">${sotto}${!bloccata ? `<button class="cambia" type="button" data-azione="fatt-scegli" data-n="${i}" aria-label="Scegli un prodotto esistente invece di ${esc(r.nuovo)}">CAMBIA</button>` : ""}</i></div>`
+        : `<button class="nome" type="button" data-azione="fatt-scegli" data-n="${i}" ${bloccata ? "disabled" : ""}
           aria-label="${nessuna ? `Abbina la riga ${esc(testoLetto(r))}` : `Cambia prodotto: ${esc(r.nome)}`}">
           ${nessuna ? '<b class="abbina">DA ABBINARE</b>' : `<b>${esc(r.nome)}</b>`}
           ${nessuna || verifica ? `<i class="letto">${esc(testoLetto(r))}</i>` : ""}
           <i class="dati-f">${sotto}${!nessuna && !bloccata ? '<span class="cambia">CAMBIA</span>' : ""}${nessuna && !bloccata ? '<span class="cambia arancio">TOCCA PER SCEGLIERE</span>' : ""}</i>
-        </button>
+        </button>`}
         ${Number.isInteger(r.mezze)
           ? `<div class="passo">
-          <button class="tondo" type="button" data-azione="fatt-meno" data-n="${i}" aria-label="Mezza cassa in meno di ${esc(r.nome ?? testoLetto(r))}" ${bloccata || r.mezze <= 1 ? "disabled" : ""}>−</button>
+          <button class="tondo" type="button" data-azione="fatt-meno" data-n="${i}" aria-label="Mezza cassa in meno di ${esc(nomeR)}" ${bloccata || r.mezze <= 1 ? "disabled" : ""}>−</button>
           <span class="valore" data-flash="f${i}">${num(casseT(r.mezze))}</span>
-          <button class="tondo" type="button" data-azione="fatt-piu" data-n="${i}" aria-label="Mezza cassa in più di ${esc(r.nome ?? testoLetto(r))}" ${bloccata ? "disabled" : ""}>+</button></div>`
-          : `<button class="chiedi-casse" type="button" data-azione="fatt-casse" data-n="${i}" ${bloccata || nessuna ? "disabled" : ""} aria-label="Quante casse di ${esc(r.nome ?? testoLetto(r))}">
+          <button class="tondo" type="button" data-azione="fatt-piu" data-n="${i}" aria-label="Mezza cassa in più di ${esc(nomeR)}" ${bloccata ? "disabled" : ""}>+</button></div>`
+          : `<button class="chiedi-casse" type="button" data-azione="fatt-casse" data-n="${i}" ${bloccata || nessuna ? "disabled" : ""} aria-label="Quante casse di ${esc(nomeR)}">
               <b>?</b><span>CASSE</span></button>`}
       </div>
       ${spento && titolare() ? `<div class="extra"><button class="etichetta spento-t" type="button" data-azione="fatt-spento" data-id="${r.prodottoId}" aria-label="Apri la scheda di ${esc(r.nome)}">PRODOTTO SPENTO · ACCENDILO IN GESTIONE</button></div>` : ""}
@@ -1499,6 +1492,7 @@ function vistaRevisione(sotto) {
   }).join("");
   const mancano = [
     daAbbinare ? `${daAbbinare} da abbinare` : null,
+    nuove ? `${nuove} ${nuove === 1 ? "nuovo" : "nuovi"}` : null,
     senzaCasse ? `${senzaCasse} senza casse` : null,
   ].filter(Boolean).join(" · ");
   return intestazione("Fattura letta", `${sotto} · controlla e conferma`) +
@@ -1514,7 +1508,7 @@ function vistaRevisione(sotto) {
         : ""}
       <button class="cta" type="button" data-azione="fatt-conferma" ${(!pronta && !f.corpo) || F.invio ? "disabled" : ""}>
         ${F.invio ? "INVIO IN CORSO…" : f.incerto ? "RIPROVA LA CONFERMA" : `CONFERMA TUTTO${pronta ? ` · ${num(prodotti)}` : ""}`}</button>
-      ${!pronta && !f.corpo ? `<p class="manca">${esc(mancano ? `Prima: ${mancano}.` : "Nessuna riga da caricare.")}</p>` : ""}
+      ${!pronta && !f.corpo ? `<p class="manca">${esc(daAbbinare || senzaCasse ? `Prima: ${[daAbbinare ? `${daAbbinare} da abbinare` : null, senzaCasse ? `${senzaCasse} senza casse` : null].filter(Boolean).join(" · ")}.` : attive.some(eNuova) ? "Scrivi il nome dei prodotti nuovi." : "Nessuna riga da caricare.")}</p>` : ""}
       <button class="secondario fioco largo" type="button" data-azione="fatt-scarta" ${F.invio ? "disabled" : ""}>SCARTA LA FATTURA</button></div>`;
 }
 
@@ -1552,7 +1546,7 @@ function toccoFattura(az, b) {
       if (doppio("fatt-leggi")) return;
       return void controllaELeggi();
     case "fatt-riprova-lettura":
-      if (doppio("fatt-leggi")) return;
+      if (doppio("fatt-riprova")) return; // chiave propria: un RIPROVA subito dopo un errore veloce non va perso
       return void leggiFatturaFoto();
     case "fatt-leggi-ok":
       if (doppio("fatt-leggi")) return;
@@ -1597,13 +1591,30 @@ function toccoFattura(az, b) {
       disegna();
       if (f.righe[n].prodottoId != null && !Number.isInteger(f.righe[n].mezze)) chiediCasse(n);
       return;
-    case "fatt-crea":
-      if (!modificabile || !titolare() || F.scelta?.i == null) return;
-      return formCrea(F.scelta.i);
-    case "fatt-reparto":
-      F.reparto = b.dataset.o;
-      for (const x of document.querySelectorAll('[data-azione="fatt-reparto"]')) x.setAttribute("aria-pressed", String(x === b));
-      return;
+    case "fatt-tieni-nuovo": {
+      if (!modificabile) return;
+      const r = f.righe[n];
+      if (!r.nomeProposto) return;
+      // anche le altre righe da abbinare con lo stesso testo (es. tre righe CIPOLLE): stesso prodotto nuovo
+      const stesso = (x) => x.testi.map((t) => t.trim().toUpperCase()).join("|");
+      const gemelle = f.righe.filter((x, k) =>
+        k !== n && x.prodottoId == null && !eNuova(x) && !x.saltata && x.nomeProposto && stesso(x) === stesso(r)
+      );
+      for (const x of [r, ...gemelle]) {
+        x.prodottoId = null;
+        x.nome = null;
+        x.spento = false;
+        x.nuovo = x.nomeProposto;
+      }
+      if (gemelle.length) {
+        avviso(`${r.nomeProposto}: nuovo anche ${gemelle.length === 1 ? "per l'altra riga uguale" : `per le altre ${gemelle.length} righe uguali`}.`);
+      }
+      salvaFatt();
+      F.scelta = null;
+      $("#finestra").close();
+      disegna();
+      return prossimaDomanda();
+    }
     case "fatt-casse":
       if (!modificabile) return;
       return chiediCasse(n);
@@ -2788,8 +2799,7 @@ document.addEventListener("click", (e) => {
     case "fatt-sel":
     case "fatt-salta":
     case "fatt-ripristina":
-    case "fatt-crea":
-    case "fatt-reparto":
+    case "fatt-tieni-nuovo":
     case "fatt-casse":
     case "fatt-piu":
     case "fatt-meno":
@@ -2860,10 +2870,6 @@ function installata() {
 }
 
 document.addEventListener("submit", (e) => {
-  if (e.target.id === "form-crea") {
-    e.preventDefault();
-    return void creaProdottoFattura(e.target);
-  }
   if (["form-prodotto", "form-preparato", "form-config"].includes(e.target.id)) {
     e.preventDefault();
     return void inviaScheda(e.target);

@@ -2,7 +2,7 @@
 // Si cancellano solo le cache «magazzino-*»: l'origine labaronessa2025.github.io è comune ad altre pagine Pages.
 // Shell: prima la rete, poi la cache (niente nomi con hash: la cache-first fisserebbe un app.js vecchio).
 // Font Google: dalla cache se ci sono. Le risposte dell'API (altra origine) non passano mai di qui.
-const CACHE = "magazzino-v8"; // da alzare a ogni rilascio della pagina
+const CACHE = "magazzino-v10"; // da alzare a ogni rilascio della pagina
 const SHELL = [
   "./", "index.html", "app.css", "app.js", "coda.js", "regole.js", "utili.js", "titolare.js",
   "logo.png", "icona-192.png", "icona-512.png", "manifest.webmanifest",

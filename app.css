@@ -608,3 +608,16 @@ button.voce.scheda-voce { width: 100%; text-align: left; display: block; }
   .voce.fatt { animation: none; }
 }
 .spenti-n { display: block; font-size: 14px; color: var(--or); font-weight: 600; margin-top: 2px; }
+/* prodotti nuovi rilevati dalla fattura */
+.voce.nuova { border-color: rgba(148,193,31,.65); background: linear-gradient(90deg, rgba(148,193,31,.16), rgba(148,193,31,.02)); }
+.voce.nuova::before { background: var(--lime); box-shadow: 0 0 12px var(--lime); }
+.nuovo-n { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 2px 0; }
+.nuovo-n b { font-size: 19px; font-weight: 700; color: #eaffc2; text-shadow: 0 0 10px rgba(148,193,31,.55); }
+.tag-nuovo { font-family: Orbitron, sans-serif; font-size: 9px; letter-spacing: .18em; color: var(--lime); border: 1px solid rgba(148,193,31,.6);
+  border-radius: 7px; padding: 2px 6px; background: rgba(148,193,31,.1); text-shadow: 0 0 8px rgba(148,193,31,.6); }
+.nome-nuovo { width: 100%; min-height: 40px; margin: 2px 0; border-radius: 10px; border: 1px solid rgba(148,193,31,.6); background: #0a1f14;
+  padding: 0 10px; font-size: 18px; font-weight: 700; color: #eaffc2; }
+.nome-nuovo:focus { outline: none; border-color: var(--lime); box-shadow: 0 0 0 2px rgba(148,193,31,.3), 0 0 14px rgba(148,193,31,.35); }
+button.cambia { min-height: 26px; }
+.pannello.nuovi-p { border-color: rgba(148,193,31,.6); background: linear-gradient(90deg, rgba(148,193,31,.16), rgba(10,28,43,.9)); }
+.pannello.nuovi-p h3 { color: var(--lime); }
