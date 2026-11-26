@@ -10,7 +10,10 @@ import {
   aggregaQuadro, casseTesto, costoMancantePer, euro, IGNORA_MS, lavorativi, leggiSuggerimento,
   validaPreparato, validaProdotto, visibili,
 } from "./titolare.js";
-import { estraiChiave, giorniTra, spostaData } from "./utili.js";
+import {
+  cercaProdotti, estraiChiave, giorniTra, idOpFattura, mezzeDaColli, nomePulito, prontaPerConferma, righeDaChiedere,
+  spostaData,
+} from "./utili.js";
 
 const API = "https://wbcszvjszruatmpigncd.supabase.co/functions/v1/magazzino";
 
@@ -42,7 +45,7 @@ const BASE = scegliApi();
 
 const STATO_GIORNO = [
   "mag-stato", "mag-arrivi", "mag-chiusura", "mag-arrivi-mod", "mag-arrivi-idop", "mag-lab-bozza", "mag-lav",
-  "mag-ignora", "mag-sez",
+  "mag-ignora", "mag-sez", "mag-fattura", "mag-fatture-oggi",
 ];
 
 function leggiChiave() {
@@ -97,6 +100,9 @@ const S = {
   chiusura: null, // risposta di /chiudi (copia in «mag-chiusura» per la ricarica)
   scartate: carica("mag-scartate", []), // operazioni respinte dal server: restano finché qualcuno avvisa Raffaele
   idArrivi: carica("mag-arrivi-idop", { data: null, ids: {} }), // un idOp stabile per riga della proposta
+  // foto fattura: righe proposte con le scelte fatte (sopravvive a ricarica e rete persa). Mai importi qui:
+  // il costo lo ricava il server dalla chiave opaca di ogni riga.
+  fatt: carica("mag-fattura", null),
   attesaDal: null,
   sez: carica("mag-sez", "prodotti"), // sotto-sezione di GESTIONE (titolare)
   ignorati: carica("mag-ignora", {}), // suggerimenti di Jarvis nascosti: chiave -> scadenza (ms)
@@ -123,9 +129,9 @@ const S = {
 
 // ------------------------------------------------------------------ API
 
-async function chiama(rotta, { metodo = "GET", corpo, query } = {}) {
+async function chiama(rotta, { metodo = "GET", corpo, query, tempo = 15000 } = {}) {
   const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), 15000);
+  const t = setTimeout(() => ctrl.abort(), tempo);
   try {
     const qs = query ? `?${new URLSearchParams(query)}` : "";
     const headers = { "x-mag-key": CHIAVE ?? "" };
@@ -157,6 +163,9 @@ async function chiama(rotta, { metodo = "GET", corpo, query } = {}) {
 const $ = (s) => document.querySelector(s);
 const esc = (s) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+/** Anagrafica intera per scegliere un prodotto (anche spenti, senza costi); prima del catalogo, gli attivi. */
+const catalogo = () => S.stato?.catalogo ?? (S.stato?.prodotti ?? []).map((p) => ({ ...p, attivo: true }));
+const nomeProdotto = (id) => catalogo().find((p) => p.id === id)?.nome ?? S.stato?.prodotti.find((p) => p.id === id)?.nome;
 const GIORNI = ["domenica", "lunedì", "martedì", "mercoledì", "giovedì", "venerdì", "sabato"];
 const MESI = ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre", "ottobre",
   "novembre", "dicembre"];
@@ -282,6 +291,7 @@ async function caricaStato(tentativi = 3) {
     }
     r.dati._letto = oggiRoma(); // giorno del telefono alla lettura: se cambia, la data va riletta
     S.stato = applicaCoda(r.dati);
+    controllaFattura();
     if (!chiusa()) {
       // riaperta (o mai chiusa): nessun esito di chiusura da mostrare
       if (S.chiusura && !S.chiusura.invio) S.chiusura = null;
@@ -346,7 +356,7 @@ function arrivoConfermato(op, dati) {
       id: dati?.id ?? null,
       idOp: c.idOp ?? null,
       prodottoId: c.prodottoId,
-      nome: S.stato?.prodotti.find((p) => p.id === c.prodottoId)?.nome ?? "",
+      nome: nomeProdotto(c.prodottoId) ?? "",
       mezze: c.mezze,
       origine: c.origine,
     });
@@ -357,7 +367,7 @@ function arrivoConfermato(op, dati) {
 /** Cosa conteneva un'operazione, in parole (per il riquadro dei dati non salvati). */
 function contenuto(op) {
   const st = S.stato, c = op.corpo;
-  const nomeP = (id) => st?.prodotti.find((p) => p.id === id)?.nome ?? "prodotto";
+  const nomeP = (id) => nomeProdotto(id) ?? "prodotto";
   if (op.rotta === "riga") {
     if (c.prodottoId != null) {
       const r = c.rimaste === null ? "non contato" : `rimaste ${mezzeCasse(c.rimaste)}`;
@@ -803,12 +813,18 @@ function arriviPendenti() {
     prodottoId: o.corpo.prodottoId,
     mezze: o.corpo.mezze,
     origine: o.corpo.origine,
-    nome: S.stato.prodotti.find((p) => p.id === o.corpo.prodottoId)?.nome ?? "",
+    nome: nomeProdotto(o.corpo.prodottoId) ?? "",
     pendente: true,
   }));
 }
 
 function vistaArrivi() {
+  if (fatturaInCorso()) return vistaFattura();
+  if (S.fatt?.fase === "esito") {
+    // solo l'esito: il «CONFERMA TUTTO» dell'ordine qui sotto rischierebbe di caricare la merce una seconda volta
+    const g = giorno(S.stato.data);
+    return intestazione("Arrivi di oggi", `${maiusc(g.sett)} ${g.g} ${g.mese} · fattura confermata`) + testaFattura();
+  }
   const st = S.stato;
   const a = S.arrivi?.data === st.data ? S.arrivi : { arrivi: [], proposta: [] };
   const tutti = [...a.arrivi, ...arriviPendenti()];
@@ -834,9 +850,12 @@ function vistaArrivi() {
       <div class="extra"><button class="secondario verde largo" type="button" data-azione="arr-conferma" data-id="${p.prodottoId}" ${m <= 0 ? "disabled" : ""}>${m <= 0 ? "NON ARRIVATO" : `CONFERMA ${mezzeCasse(m).toUpperCase()}`}</button></div></div>`;
   }).join("");
   const altri = tutti.filter((x) => !(x.origine === "ordine" && a.proposta.some((p) => p.prodottoId === x.prodottoId)));
-  const scelto = S.fuori.prodottoId ?? st.prodotti[0]?.id;
+  // tutto il catalogo, spenti compresi (segnati): un arrivo si registra anche per un prodotto spento
+  const elencoFuori = [...catalogo()].sort((x, y) => (y.attivo - x.attivo) || x.nome.localeCompare(y.nome, "it"));
+  const scelto = S.fuori.prodottoId ?? elencoFuori[0]?.id;
   return intestazione("Arrivi di oggi", `${maiusc(g.sett)} ${g.g} ${g.mese} · merce dell'ordine di ieri`) +
-    `<div class="elenco">
+    testaFattura() +
+    `<div class="elenco" id="arrivi-a-mano">
       <div class="blocco">DALL'ORDINE</div>
       ${a.proposta.length ? righe : '<div class="pannello"><p class="vuoto-testo">Nessun ordine in consegna oggi. Gli arrivi si aggiungono qui sotto.</p></div>'}
       ${daFare.length > 1
@@ -845,7 +864,9 @@ function vistaArrivi() {
       <div class="blocco">FUORI ORDINE</div>
       <div class="voce"><div class="riga" style="flex-wrap:wrap">
         <select class="selettore" data-azione="fuori-prodotto" aria-label="Prodotto fuori ordine">
-          ${st.prodotti.map((p) => `<option value="${p.id}"${p.id === scelto ? " selected" : ""}>${esc(p.nome)}</option>`).join("")}
+          ${elencoFuori.length
+            ? elencoFuori.map((p) => `<option value="${p.id}"${p.id === scelto ? " selected" : ""}>${esc(p.nome)}${p.attivo ? "" : " · spento"}</option>`).join("")
+            : '<option value="">Nessun prodotto in anagrafica</option>'}
         </select>
         <div class="nome"><i>Casse arrivate</i></div>
         <div class="passo">
@@ -874,6 +895,773 @@ function idOpProposta(prodottoId) {
 
 function registraArrivo(prodottoId, mezze, origine, idOp = crypto.randomUUID()) {
   accoda({ chiave: `arrivo|${idOp}`, rotta: "arrivo", corpo: { data: S.stato.data, prodottoId, mezze, origine, idOp } });
+}
+
+// ------------------------------------------------------------------ foto fattura (scheda Arrivi)
+// Foto (fotocamera o galleria, fino a 4 pagine) -> /fattura legge e abbina -> revisione: prodotto, casse = colli,
+// domanda una per volta per le righe senza colli -> CONFERMA TUTTO -> /fattura/conferma (dritta, non in coda).
+// S.fatt (localStorage «mag-fattura»): righe e scelte, mai importi. F: solo in memoria (foto, importi del titolare).
+
+const MAX_PAGINE = 4;
+const LATO = 1600;
+const MAX_B64 = 1_900_000; // il server accetta fino a 2 000 000 caratteri per foto
+
+const F = {
+  pagine: [], // { mime, base64, mini } ridotte sul telefono
+  fase: null, // null | "pagine" | "lettura" | "errore"
+  errore: null, // { testo, riprova }
+  importi: [], // titolare: { importo, costoCassa } per indice di riga (solo in memoria)
+  invio: false, // /fattura/conferma in viaggio
+  domanda: null, // { i, mezze } finestra «Quante casse»
+  scelta: null, // { i } finestra di scelta del prodotto
+  reparto: null, // reparto scelto per il prodotto nuovo
+};
+
+const salvaFatt = () => salva("mag-fattura", S.fatt);
+
+/** La fattura salvata vale solo per il giorno e il ruolo in cui è stata letta. */
+function controllaFattura() {
+  if (!S.fatt || !S.stato) return;
+  if (S.fatt.data !== S.stato.data || S.fatt.ruolo !== S.stato.ruolo || !Array.isArray(S.fatt.righe)) {
+    S.fatt = null;
+    F.importi = [];
+    salvaFatt();
+  } else if (S.fatt.fase === "invio" && !F.invio) {
+    S.fatt.incerto = true; // ricaricata durante l'invio: esito ignoto, si riprova identico
+  }
+}
+
+const fatturaInCorso = () => F.fase !== null || (S.fatt !== null && S.fatt.fase !== "esito");
+const saltateDi = (righe) => righe.flatMap((r, i) => (r.saltata ? [i] : []));
+const testoLetto = (r) => r.testi.join(" + ");
+
+/** Prodotti fra cui scegliere: tutto il catalogo di /stato (anche spenti, senza costi), per entrambi i ruoli. */
+function prodottiScelta() {
+  const out = new Map();
+  for (const p of catalogo()) out.set(p.id, { id: p.id, nome: p.nome, attivo: p.attivo });
+  // quelli già proposti dalla fattura (anche spenti) restano sempre sceglibili
+  for (const r of S.fatt?.righe ?? []) {
+    if (r.letto && !out.has(r.letto.prodottoId)) {
+      out.set(r.letto.prodottoId, { id: r.letto.prodottoId, nome: r.letto.nome, attivo: !r.letto.spento });
+    }
+  }
+  return [...out.values()];
+}
+
+/** Spento secondo l'anagrafica del titolare se c'è (si aggiorna dopo «accendi»), altrimenti secondo la lettura. */
+function spentoDi(r) {
+  if (r.prodottoId == null) return false;
+  const p = (titolare() ? S.T.prodotti?.find((x) => x.id === r.prodottoId) : null) ??
+    catalogo().find((x) => x.id === r.prodottoId);
+  return p ? !p.attivo : !!r.spento;
+}
+
+// ---------------------------------------------------------------- foto: riduzione sul telefono
+
+function caricaImmagine(file) {
+  return new Promise((ok, ko) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => ok({ img, url });
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      ko(new Error("illeggibile"));
+    };
+    img.src = url;
+  });
+}
+
+function suTela(img, lato) {
+  const w = img.naturalWidth, h = img.naturalHeight;
+  const k = Math.min(1, lato / Math.max(w, h));
+  const c = document.createElement("canvas");
+  c.width = Math.max(1, Math.round(w * k));
+  c.height = Math.max(1, Math.round(h * k));
+  const ctx = c.getContext("2d");
+  ctx.fillStyle = "#fff"; // PNG trasparenti: fondo bianco, non nero
+  ctx.fillRect(0, 0, c.width, c.height);
+  ctx.drawImage(img, 0, 0, c.width, c.height);
+  return c;
+}
+
+/**
+ * Foto ridotta a lato lungo 1600 px, JPEG 0.8 (più compressa se resta troppo grande). Le HEIC dell'iPhone le
+ * converte Safari quando le disegna sulla tela; se il telefono non sa aprirla, l'errore lo dice chiaro.
+ * @returns {Promise<{mime: string, base64: string, mini: string}>}
+ */
+async function riduciImmagine(file) {
+  const { img, url } = await caricaImmagine(file);
+  try {
+    if (!img.naturalWidth || !img.naturalHeight) throw new Error("illeggibile");
+    const c = suTela(img, LATO);
+    let q = 0.8, dato = c.toDataURL("image/jpeg", q);
+    while (dato.length - 23 > MAX_B64 && q > 0.45) {
+      q -= 0.15;
+      dato = c.toDataURL("image/jpeg", q);
+    }
+    if (!dato.startsWith("data:image/jpeg")) throw new Error("illeggibile");
+    const t = suTela(img, 420);
+    const mini = t.toDataURL("image/jpeg", 0.7);
+    // tele liberate subito: Safari su iPhone ha un tetto di memoria per le tele
+    for (const x of [c, t]) x.width = x.height = 0;
+    return { mime: "image/jpeg", base64: dato.slice(dato.indexOf(",") + 1), mini };
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+async function aggiungiFoto(files) {
+  const lista = [...files];
+  if (lista.length === 0) return;
+  const posto = MAX_PAGINE - F.pagine.length;
+  if (lista.length > posto) avviso(`Al massimo ${MAX_PAGINE} pagine: tengo le prime ${posto}.`, "attenzione");
+  F.fase = "pagine";
+  F.errore = null;
+  F.riducendo = true;
+  disegna();
+  let rotte = 0;
+  for (const file of lista.slice(0, posto)) {
+    try {
+      F.pagine.push(await riduciImmagine(file));
+    } catch {
+      rotte++;
+    }
+  }
+  F.riducendo = false;
+  if (rotte > 0) {
+    avviso(
+      rotte === 1
+        ? "Questa foto non si apre sul telefono: rifalla con la fotocamera (o scegli un JPEG)."
+        : `${rotte} foto non si aprono sul telefono: rifalle con la fotocamera.`,
+      "errore",
+    );
+  }
+  if (F.pagine.length === 0) F.fase = null;
+  disegna();
+}
+
+$("#file-fattura").addEventListener("change", (e) => {
+  const files = e.target.files ? [...e.target.files] : [];
+  e.target.value = ""; // la stessa foto si può scegliere di nuovo
+  aggiungiFoto(files);
+});
+
+/** Apertura del selettore: sincrona dal tocco (Safari la vieta fuori da un gesto). */
+function apriSelettoreFoto() {
+  if (F.pagine.length >= MAX_PAGINE) return avviso(`Al massimo ${MAX_PAGINE} pagine.`, "attenzione");
+  $("#file-fattura").click();
+}
+
+// ---------------------------------------------------------------- lettura
+
+// ---------------------------------------------------------------- fatture già caricate oggi (su questo telefono)
+
+function fattureOggi() {
+  const x = carica("mag-fatture-oggi", null);
+  return x?.data === S.stato.data && Array.isArray(x.impronte) ? x.impronte : [];
+}
+
+function ricordaFattura(impronta) {
+  const v = fattureOggi();
+  if (!v.includes(impronta)) v.push(impronta);
+  salva("mag-fatture-oggi", { data: S.stato.data, impronte: v });
+}
+
+/** Stessa impronta del server: SHA-256 di «mime:base64» unite da «|», prime 32 cifre esadecimali. */
+async function improntaDi(pagine) {
+  try {
+    const h = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(pagine.map((p) => `${p.mime}:${p.base64}`).join("|")));
+    return [...new Uint8Array(h)].map((x) => x.toString(16).padStart(2, "0")).join("").slice(0, 32);
+  } catch {
+    return null; // senza crypto.subtle il controllo lo fa la risposta del server
+  }
+}
+
+/** Prima di leggere: stessa foto già caricata -> stop; un'altra fattura già caricata oggi -> si chiede. */
+async function controllaELeggi() {
+  if (F.fase === "lettura" || F.pagine.length === 0) return;
+  const oggi = fattureOggi();
+  if (oggi.length) {
+    const imp = await improntaDi(F.pagine);
+    if (imp && oggi.includes(imp)) {
+      F.fase = "errore";
+      F.errore = { testo: "Questa fattura è già stata caricata oggi.", stato: 409 };
+      return disegna();
+    }
+    return apriFinestra(`<h2>UN'ALTRA FATTURA?</h2>
+      <p class="conferma-testo">Hai già caricato una fattura oggi: è un'altra bolla? Se è la stessa, la merce verrebbe caricata due volte.</p>
+      <div class="fila"><button class="secondario" type="button" data-azione="annulla">NO, È LA STESSA</button>
+        <button class="cta piccola" type="button" data-azione="fatt-leggi-ok">SÌ, LEGGILA</button></div>`);
+  }
+  return leggiFatturaFoto();
+}
+
+async function leggiFatturaFoto() {
+  if (F.fase === "lettura" || F.pagine.length === 0) return;
+  F.fase = "lettura";
+  F.errore = null;
+  disegna();
+  scrollTo({ top: 0 });
+  let r;
+  try {
+    r = await chiama("fattura", {
+      metodo: "POST",
+      corpo: { immagini: F.pagine.map((p) => ({ mime: p.mime, base64: p.base64 })) },
+      tempo: 150000, // fino a tre modelli da 45 s sul server
+    });
+  } catch {
+    r = null;
+  }
+  if (!r || !r.ok) {
+    const testo = !r
+      ? "Nessuna risposta: controlla la rete e riprova. Le foto sono ancora qui."
+      : r.dati?.errore ?? (r.stato === 413 ? "Foto troppo grandi: riprova con una pagina alla volta." : `Errore ${r.stato}.`);
+    F.fase = "errore";
+    F.errore = { testo, stato: r?.stato ?? 0 };
+    return disegna();
+  }
+  const d = r.dati;
+  if (fattureOggi().includes(d.impronta)) {
+    F.fase = "errore";
+    F.errore = { testo: "Questa fattura è già stata caricata oggi.", stato: 409 };
+    return disegna();
+  }
+  S.fatt = {
+    data: S.stato.data,
+    ruolo: S.stato.ruolo,
+    impronta: d.impronta,
+    totaleColli: typeof d.totaleColli === "number" ? d.totaleColli : null,
+    fase: "revisione",
+    righe: d.proposte.map((p) => ({
+      testi: Array.isArray(p.testi) ? p.testi : [],
+      chiave: p.chiave ?? null,
+      certezza: p.certezza,
+      prodottoId: p.prodottoId,
+      nome: p.nome,
+      spento: !!p.spento,
+      kg: typeof p.kg === "number" ? p.kg : null,
+      colli: typeof p.colli === "number" ? p.colli : null,
+      mezze: mezzeDaColli(p.colli),
+      saltata: false,
+      cambiata: false,
+      // abbinamento proposto dal server, per tenerlo fra le scelte anche se spento
+      letto: p.prodottoId == null ? null : { prodottoId: p.prodottoId, nome: p.nome, spento: !!p.spento },
+    })),
+    corpo: null, // corpo dell'ultima conferma tentata (si riprova identico)
+    incerto: false,
+    esito: null,
+  };
+  F.importi = titolare() ? d.proposte.map((p) => ({ importo: p.importo ?? null, costoCassa: p.costoCassa ?? null })) : [];
+  F.fase = null;
+  F.pagine = [];
+  salvaFatt();
+  if (titolare() && !S.T.prodotti) caricaAnagrafiche();
+  disegna();
+  scrollTo({ top: 0 });
+  prossimaDomanda();
+}
+
+// ---------------------------------------------------------------- domande e scelte
+
+function prossimaDomanda() {
+  const f = S.fatt;
+  if (!f || f.fase !== "revisione") return;
+  const [i] = righeDaChiedere(f.righe, saltateDi(f.righe));
+  if (i === undefined) {
+    if ($("#finestra").open && F.domanda) $("#finestra").close();
+    F.domanda = null;
+    return;
+  }
+  chiediCasse(i);
+}
+
+function chiediCasse(i) {
+  const f = S.fatt;
+  const r = f.righe[i];
+  const quante = righeDaChiedere(f.righe, saltateDi(f.righe));
+  const pos = quante.indexOf(i);
+  F.scelta = null;
+  F.domanda = { i, mezze: Number.isInteger(r.mezze) && r.mezze >= 1 ? r.mezze : 2 };
+  apriFinestra(`<div class="domanda">
+    <p class="contatore-d">${quante.length > 1 && pos >= 0 ? `RIGA SENZA COLLI ${num(pos + 1)} DI ${num(quante.length)}` : "RIGA SENZA COLLI"}</p>
+    <h2 tabindex="-1" autofocus>Quante casse di ${esc(r.nome)}?</h2>
+    <p class="letto-d">${r.kg != null ? `fattura: <b>${num(kgTesto(r.kg).replace(/,00$/, ""))}</b> kg` : "fattura: kg non letti"}<br><small>${esc(testoLetto(r))}</small></p>
+    <div class="passo gigante">
+      <button class="tondo" type="button" data-azione="fatt-d-meno" aria-label="Mezza cassa in meno di ${esc(r.nome)}">−</button>
+      <span class="valore" id="v-domanda" aria-live="polite">${num(mezzeTesto(F.domanda.mezze))}</span>
+      <button class="tondo" type="button" data-azione="fatt-d-piu" aria-label="Mezza cassa in più di ${esc(r.nome)}">+</button>
+    </div>
+    <p class="unita-d" id="u-domanda">${F.domanda.mezze === 2 ? "cassa" : "casse"}</p>
+    <div class="fila"><button class="secondario rosso" type="button" data-azione="fatt-d-salta">SALTA RIGA</button>
+      <button class="cta piccola" type="button" data-azione="fatt-d-ok">CONFERMA</button></div></div>`);
+}
+
+function scegliProdotto(i) {
+  const r = S.fatt.righe[i];
+  const lista = prodottiScelta().sort((a, b) => a.nome.localeCompare(b.nome, "it"));
+  const proposta = nomePulito(r.testi[0] ?? "");
+  // ricerca vuota: nessun suggerimento «simile» che spinga verso il prodotto sbagliato (e un alias sbagliato)
+  const visibili = new Set(lista.map((p) => p.id));
+  F.domanda = null;
+  F.scelta = { i };
+  apriFinestra(`<div class="scegli">
+    <h2 tabindex="-1" autofocus>SCEGLI IL PRODOTTO</h2>
+    <p class="letto-d"><small>Sulla fattura</small><br>${esc(testoLetto(r))}${r.kg != null ? ` · ${num(kgTesto(r.kg).replace(/,00$/, ""))} kg` : ""}</p>
+    <input id="cerca-prodotto" class="cerca" type="search" value="" placeholder="Scrivi il nome del prodotto" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Cerca un prodotto">
+    <div class="opzioni" id="opzioni">${lista.map((p) => `<button class="opzione${p.id === r.prodottoId ? " scelta-ora" : ""}" type="button" data-azione="fatt-sel" data-id="${p.id}"${visibili.has(p.id) ? "" : " hidden"} aria-label="Scegli ${esc(p.nome)}">
+        <span>${esc(p.nome)}</span>${p.attivo ? "" : '<span class="etichetta">SPENTO</span>'}</button>`).join("")}</div>
+    <p class="vuoto-testo" id="nessun-prodotto"${visibili.size ? " hidden" : ""}>Nessun prodotto con questo nome.</p>
+    ${titolare() && proposta ? `<button class="secondario verde largo crea-p" type="button" data-azione="fatt-crea">+ CREA PRODOTTO «${esc(proposta)}»</button>` : ""}
+    <div class="fila"><button class="secondario" type="button" data-azione="annulla">ANNULLA</button>
+      <button class="secondario rosso" type="button" data-azione="fatt-salta" data-n="${i}">SALTA RIGA</button></div></div>`);
+}
+
+function filtraScelta(q) {
+  const bottoni = [...document.querySelectorAll("#opzioni .opzione")];
+  const lista = bottoni.map((b) => ({ id: Number(b.dataset.id), nome: b.querySelector("span").textContent }));
+  const ok = new Set(cercaProdotti(lista, q).map((p) => p.id));
+  for (const b of bottoni) b.hidden = !ok.has(Number(b.dataset.id));
+  $("#nessun-prodotto").hidden = ok.size > 0;
+}
+
+document.addEventListener("input", (e) => {
+  if (e.target.id === "cerca-prodotto") filtraScelta(e.target.value);
+});
+
+/** Assegna il prodotto alla riga; le altre righe ancora da abbinare con lo stesso testo prendono la stessa scelta. */
+function assegna(i, prodotto) {
+  const f = S.fatt;
+  const r = f.righe[i];
+  const stesso = (x) => x.testi.map((t) => t.trim().toUpperCase()).join("|");
+  const gemelle = r.prodottoId == null
+    ? f.righe.filter((x, k) => k !== i && x.prodottoId == null && !x.saltata && stesso(x) === stesso(r))
+    : [];
+  for (const x of [r, ...gemelle]) {
+    x.prodottoId = prodotto.id;
+    x.nome = prodotto.nome;
+    x.spento = !prodotto.attivo;
+    x.cambiata = true;
+    x.saltata = false;
+  }
+  salvaFatt();
+  if (gemelle.length) {
+    avviso(`${prodotto.nome}: assegnato anche ${gemelle.length === 1 ? "all'altra riga uguale" : `alle altre ${gemelle.length} righe uguali`}.`);
+  }
+}
+
+function formCrea(i) {
+  const r = S.fatt.righe[i];
+  const reparti = [...new Set((S.T.prodotti ?? []).map((p) => p.reparto))].sort();
+  const conta = (x) => (S.T.prodotti ?? []).filter((p) => p.reparto === x).length;
+  F.reparto = reparti.includes(F.reparto) ? F.reparto : [...reparti].sort((a, b) => conta(b) - conta(a))[0] ?? "frutta";
+  if (!reparti.includes(F.reparto)) reparti.push(F.reparto);
+  F.scelta = { i, crea: true };
+  apriFinestra(`<form id="form-crea" class="scheda-form" novalidate>
+    <h2 tabindex="-1" autofocus>NUOVO PRODOTTO</h2>
+    <p class="sotto">Dalla fattura: ${esc(testoLetto(r))}</p>
+    <label class="campo"><span>Nome</span><input name="nome" type="text" value="${esc(nomePulito(r.testi[0] ?? ""))}" autocomplete="off" required></label>
+    <div class="campo"><span>Reparto</span><div class="interruttore largo" role="group" aria-label="Reparto">
+      ${reparti.map((x) => `<button type="button" data-azione="fatt-reparto" data-o="${esc(x)}" aria-pressed="${x === F.reparto}">${esc(x.toUpperCase())}</button>`).join("")}
+    </div></div>
+    <p class="aiuto">Nasce spento (fuori dalla conta): accendilo e fissa soglia e livello pieno in Gestione.</p>
+    <p class="errore-campo" id="errore-form" role="alert" hidden></p>
+    <div class="fila"><button class="secondario" type="button" data-azione="fatt-scegli" data-n="${i}">INDIETRO</button>
+      <button class="cta piccola" type="submit">CREA E SCEGLI</button></div>
+  </form>`);
+}
+
+async function creaProdottoFattura(form) {
+  const i = F.scelta?.i;
+  if (i == null || !S.fatt || !titolare()) return;
+  const nome = form.elements.nome.value.trim().replace(/\s+/g, " ");
+  if (nome === "") return erroreForm("Scrivi il nome del prodotto.");
+  const bottone = form.querySelector('[type="submit"]');
+  if (bottone.disabled) return;
+  bottone.disabled = true;
+  // soglia 0 e pieno 2 (mezze): il server vuole pieno > soglia; spento finché il titolare non lo accende
+  const ok = await scriviT("prodotti", { nome, reparto: F.reparto, soglia: 0, pieno: 2, attivo: false });
+  bottone.disabled = false;
+  if (!ok?.prodotto) return;
+  if (S.T.prodotti) S.T.prodotti.push(ok.prodotto);
+  if (S.stato.catalogo) {
+    S.stato.catalogo.push({ id: ok.prodotto.id, nome: ok.prodotto.nome, reparto: ok.prodotto.reparto, attivo: ok.prodotto.attivo });
+    salva("mag-stato", S.stato);
+  }
+  invalidaT();
+  F.scelta = null;
+  $("#finestra").close();
+  assegna(i, ok.prodotto);
+  avviso(`${ok.prodotto.nome} creato (spento): accendilo in Gestione quando vuoi contarlo.`);
+  disegna();
+  prossimaDomanda();
+}
+
+// ---------------------------------------------------------------- conferma
+
+async function confermaFattura() {
+  const f = S.fatt;
+  if (!f || F.invio || f.fase === "esito") return;
+  if (!f.corpo) {
+    if (!prontaPerConferma(f.righe, saltateDi(f.righe))) return;
+    f.corpo = {
+      data: f.data,
+      righe: f.righe.flatMap((r, i) =>
+        r.saltata ? [] : [{
+          prodottoId: r.prodottoId,
+          mezze: r.mezze, // i colli per il costo li ricava il server dalle casse confermate
+          testi: r.testi,
+          chiave: r.chiave,
+          idOp: idOpFattura(f.impronta, i), // indice nella risposta originale: stessa riga, stesso arrivo
+        }]
+      ),
+    };
+  }
+  // il tentativo si salva prima di partire: dopo una risposta persa si riprova identico, senza modifiche
+  f.fase = "invio";
+  salvaFatt();
+  F.invio = true;
+  disegna();
+  let r;
+  try {
+    r = await chiama("fattura/conferma", { metodo: "POST", corpo: f.corpo, tempo: 45000 });
+  } catch {
+    r = null;
+  }
+  F.invio = false;
+  if (S.fatt !== f) return; // scartata o giorno cambiato nel frattempo
+  if (!r || r.stato >= 500 || r.stato === 408 || r.stato === 429) {
+    f.incerto = true;
+    salvaFatt();
+    avviso("Nessuna conferma dal server: riprova. Nessun arrivo verrà registrato due volte.", "errore");
+    return disegna();
+  }
+  if (!r.ok) {
+    // 4xx: il server ha rifiutato tutto prima di scrivere; si torna alla revisione
+    f.fase = "revisione";
+    f.corpo = null;
+    f.incerto = false;
+    salvaFatt();
+    avviso(r.dati?.errore ?? `Errore ${r.stato}`, "errore");
+    return disegna();
+  }
+  const d = r.dati;
+  const disc = new Set((d.discordanti ?? []).map((x) => x.idOp));
+  const fatte = f.corpo.righe.filter((x) => !disc.has(x.idOp));
+  const nomi = new Map(f.righe.filter((x) => !x.saltata).map((x) => [x.prodottoId, x.nome]));
+  const perProdotto = new Map();
+  for (const x of fatte) perProdotto.set(x.prodottoId, (perProdotto.get(x.prodottoId) ?? 0) + x.mezze);
+  const spenti = [...perProdotto.keys()].filter((id) => spentoDi({ prodottoId: id, spento: f.righe.find((x) => x.prodottoId === id)?.spento })).length;
+  f.fase = "esito";
+  f.incerto = false;
+  f.esito = {
+    prodotti: [...perProdotto].map(([id, mezze]) => ({ nome: nomi.get(id) ?? "", mezze })),
+    ripetuti: d.ripetuti ?? 0,
+    costi: titolare() ? d.costiAggiornati ?? 0 : null,
+    discordanti: (d.discordanti ?? []).map((x) => nomi.get(x.prodottoId) ?? "prodotto"),
+    spenti,
+  };
+  ricordaFattura(f.impronta);
+  salvaFatt();
+  F.importi = [];
+  if (titolare()) {
+    invalidaT(f.data);
+    delete S.T.arrivi[f.data];
+    S.T.prodotti = null; // costi a cassa cambiati
+  }
+  disegna();
+  scrollTo({ top: 0 });
+  await caricaArrivi();
+  if (titolare()) caricaSezione();
+}
+
+function chiudiFattura() {
+  S.fatt = null;
+  F.fase = null;
+  F.pagine = [];
+  F.errore = null;
+  F.importi = [];
+  salvaFatt();
+}
+
+// ---------------------------------------------------------------- disegno
+
+const ICONA_FOTO =
+  '<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round"><path d="M6 15h8l4-6h12l4 6h8v24H6z"/><circle cx="24" cy="26" r="8"/><circle cx="24" cy="26" r="3" fill="currentColor" stroke="none" opacity=".6"/></svg>';
+
+/** In cima alla scheda Arrivi: pulsante FOTO FATTURA, oppure l'esito dell'ultima conferma. */
+function testaFattura() {
+  const f = S.fatt;
+  if (f?.fase === "esito") {
+    const e = f.esito;
+    const n = e.prodotti.length;
+    return `<div class="esito ok fatt-esito">${SVG_OK}<div style="flex:1"><b>FATTURA CARICATA</b>
+        <span><span class="grande-n">${num(n)}</span> ${n === 1 ? "prodotto caricato" : "prodotti caricati"} in magazzino</span>
+        ${e.spenti ? `<small class="spenti-n">${titolare()
+          ? `(${e.spenti} ${e.spenti === 1 ? "spento: accendilo" : "spenti: accendili"} in Gestione per vederli nella conta)`
+          : `(${e.spenti} ${e.spenti === 1 ? "prodotto ancora spento" : "prodotti ancora spenti"}: avvisa Raffaele)`}</small>` : ""}</div></div>
+      <div class="pannello verde"><h3>Dalla fattura</h3>${
+      e.prodotti.map((p) => `<div class="linea"><span>${esc(p.nome)}</span><b>${mezzeCasse(p.mezze)}</b></div>`).join("")
+    }${e.costi ? `<p class="mini" style="margin-top:8px">Costo a cassa aggiornato da <b>${num(e.costi)}</b> ${e.costi === 1 ? "riga" : "righe"} con importo.</p>` : ""}
+      ${e.ripetuti ? `<p class="mini">${num(e.ripetuti)} già registrati prima: nessun doppione.</p>` : ""}</div>
+      ${e.discordanti.length ? `<div class="pannello arancio"><h3>Non registrati</h3><p>${esc(e.discordanti.join(", "))}: questa fattura era già stata confermata con altri numeri. Controlla gli arrivi qui sotto.</p></div>` : ""}
+      <div class="fattura-azioni"><button class="cta piccola" type="button" data-azione="fatt-chiudi">TORNA AGLI ARRIVI</button></div>`;
+  }
+  return `<button class="foto-fattura" type="button" data-azione="fatt-foto" aria-label="Foto fattura: fotografa la fattura o la bolla">
+      <span class="ff-icona">${ICONA_FOTO}</span>
+      <span class="ff-testo"><b>FOTO FATTURA</b><i>Fotografa la bolla: i prodotti si caricano da soli</i></span>
+      <span class="ff-angoli" aria-hidden="true"></span></button>`;
+}
+
+function vistaFattura() {
+  const g = giorno(S.stato.data);
+  const sotto = `${maiusc(g.sett)} ${g.g} ${g.mese}`;
+  if (F.fase === "pagine") {
+    return intestazione("Foto fattura", `${sotto} · ${F.pagine.length === 1 ? "1 pagina" : `${F.pagine.length} pagine`}`) +
+      `<div class="pagine">${F.pagine.map((p, k) => `<figure class="pagina"><img src="${p.mini}" alt="Pagina ${k + 1}">
+          <figcaption>PAG. ${num(k + 1)}</figcaption>
+          <button class="togli" type="button" data-azione="fatt-togli-pagina" data-n="${k}" aria-label="Togli la pagina ${k + 1}">×</button></figure>`).join("")}
+        ${F.riducendo ? '<div class="pagina vuota"><div class="anello-car"></div></div>' : ""}
+        ${F.pagine.length < MAX_PAGINE && !F.riducendo ? `<button class="pagina vuota" type="button" data-azione="fatt-pagina" aria-label="Aggiungi una pagina"><b>+</b><span>PAGINA</span></button>` : ""}</div>
+      <p class="sotto aiuto-foto">Tutta la fattura nell'inquadratura, dritta e con luce. Più pagine: aggiungile prima di leggere.</p>
+      <div class="fattura-azioni">
+        <button class="cta" type="button" data-azione="fatt-leggi" ${F.pagine.length === 0 || F.riducendo ? "disabled" : ""}>LEGGI LA FATTURA</button>
+        <button class="secondario fioco largo" type="button" data-azione="fatt-mano">ANNULLA · INSERISCI A MANO</button></div>`;
+  }
+  if (F.fase === "lettura") {
+    const p = F.pagine[0];
+    return intestazione("Lettura in corso…", `${sotto} · ${F.pagine.length === 1 ? "1 pagina" : `${F.pagine.length} pagine`}`) +
+      `<div class="lettura" role="status" aria-label="Lettura della fattura in corso">
+        <div class="scan-foto">${p ? `<img src="${p.mini}" alt="">` : ""}<span class="scan-griglia"></span><span class="scan-linea"></span>
+          <span class="scan-angolo a1"></span><span class="scan-angolo a2"></span><span class="scan-angolo a3"></span><span class="scan-angolo a4"></span></div>
+        <b class="lettura-t">LETTURA IN CORSO<span class="puntini"><i>.</i><i>.</i><i>.</i></span></b>
+        <span class="lettura-s">Riconosco prodotti, colli e chili. Di solito bastano 10-20 secondi.</span></div>`;
+  }
+  if (F.fase === "errore") {
+    const e = F.errore;
+    const riprova = F.pagine.length > 0 && (e.stato === 0 || e.stato >= 500 || e.stato === 408 || e.stato === 429);
+    return intestazione("Foto fattura", sotto) +
+      `<div class="esito ko">${SVG_KO}<div style="flex:1"><b>${e.stato === 422 ? "FATTURA NON LETTA" : e.stato === 409 ? "GIÀ CARICATA" : "LETTURA NON RIUSCITA"}</b>
+        <span>${esc(e.testo)}</span></div></div>
+      <div class="fattura-azioni">
+        ${riprova ? '<button class="cta" type="button" data-azione="fatt-riprova-lettura">RIPROVA</button>' : ""}
+        <button class="secondario largo" type="button" data-azione="fatt-rifai">RIFAI LA FOTO</button>
+        <button class="secondario verde largo" type="button" data-azione="fatt-mano">INSERISCI A MANO</button></div>`;
+  }
+  return vistaRevisione(sotto);
+}
+
+function vistaRevisione(sotto) {
+  const f = S.fatt;
+  const bloccata = f.fase === "invio";
+  const saltate = saltateDi(f.righe);
+  const daAbbinare = f.righe.filter((r) => !r.saltata && r.prodottoId == null).length;
+  const senzaCasse = righeDaChiedere(f.righe, saltate).length;
+  const pronta = prontaPerConferma(f.righe, saltate);
+  const attive = f.righe.filter((r) => !r.saltata);
+  const lette = attive.reduce((s, r) => s + (Number.isInteger(r.mezze) ? r.mezze : 0), 0) / 2;
+  const diverso = f.totaleColli !== null && Math.abs(lette - f.totaleColli) > 1e-9;
+  const prodotti = new Set(attive.filter((r) => r.prodottoId != null).map((r) => r.prodottoId)).size;
+  const casseT = (m) => mezzeTesto(m);
+  const righe = f.righe.map((r, i) => {
+    const imp = F.importi[i];
+    const spento = spentoDi(r);
+    if (r.saltata) {
+      return `<div class="voce fatt saltata"><div class="riga"><div class="nome"><b>${esc(r.nome ?? "Riga saltata")}</b><i>${esc(testoLetto(r))}</i></div>
+        <span class="etichetta">SALTATA</span>
+        <button class="secondario fioco" type="button" data-azione="fatt-ripristina" data-n="${i}" ${bloccata ? "disabled" : ""} aria-label="Ripristina la riga ${esc(testoLetto(r))}">RIPRISTINA</button></div></div>`;
+    }
+    const nessuna = r.prodottoId == null;
+    const verifica = !nessuna && (r.certezza === "nome" || r.cambiata);
+    const classe = nessuna ? " da-abbinare" : !Number.isInteger(r.mezze) ? " sotto-soglia" : "";
+    const sotto = [
+      r.kg != null ? `${num(kgTesto(r.kg).replace(/,00$/, ""))} kg` : null,
+      imp?.importo != null ? `${euro(imp.importo)}` : null,
+      imp?.costoCassa != null && !r.cambiata ? `${euro(imp.costoCassa)}/cassa` : null,
+    ].filter(Boolean).join(" · ");
+    return `<div class="voce fatt${classe}" style="--i:${i}">
+      <div class="riga">
+        <button class="nome" type="button" data-azione="fatt-scegli" data-n="${i}" ${bloccata ? "disabled" : ""}
+          aria-label="${nessuna ? `Abbina la riga ${esc(testoLetto(r))}` : `Cambia prodotto: ${esc(r.nome)}`}">
+          ${nessuna ? '<b class="abbina">DA ABBINARE</b>' : `<b>${esc(r.nome)}</b>`}
+          ${nessuna || verifica ? `<i class="letto">${esc(testoLetto(r))}</i>` : ""}
+          <i class="dati-f">${sotto}${!nessuna && !bloccata ? '<span class="cambia">CAMBIA</span>' : ""}${nessuna && !bloccata ? '<span class="cambia arancio">TOCCA PER SCEGLIERE</span>' : ""}</i>
+        </button>
+        ${Number.isInteger(r.mezze)
+          ? `<div class="passo">
+          <button class="tondo" type="button" data-azione="fatt-meno" data-n="${i}" aria-label="Mezza cassa in meno di ${esc(r.nome ?? testoLetto(r))}" ${bloccata || r.mezze <= 1 ? "disabled" : ""}>−</button>
+          <span class="valore" data-flash="f${i}">${num(casseT(r.mezze))}</span>
+          <button class="tondo" type="button" data-azione="fatt-piu" data-n="${i}" aria-label="Mezza cassa in più di ${esc(r.nome ?? testoLetto(r))}" ${bloccata ? "disabled" : ""}>+</button></div>`
+          : `<button class="chiedi-casse" type="button" data-azione="fatt-casse" data-n="${i}" ${bloccata || nessuna ? "disabled" : ""} aria-label="Quante casse di ${esc(r.nome ?? testoLetto(r))}">
+              <b>?</b><span>CASSE</span></button>`}
+      </div>
+      ${spento && titolare() ? `<div class="extra"><button class="etichetta spento-t" type="button" data-azione="fatt-spento" data-id="${r.prodottoId}" aria-label="Apri la scheda di ${esc(r.nome)}">PRODOTTO SPENTO · ACCENDILO IN GESTIONE</button></div>` : ""}
+    </div>`;
+  }).join("");
+  const mancano = [
+    daAbbinare ? `${daAbbinare} da abbinare` : null,
+    senzaCasse ? `${senzaCasse} senza casse` : null,
+  ].filter(Boolean).join(" · ");
+  return intestazione("Fattura letta", `${sotto} · controlla e conferma`) +
+    `<div class="fatt-quadro">
+      <div class="fq-cella${diverso ? " arancio" : " ok"}"><i>COLLI LETTI</i><b>${num(mezzeTesto(lette * 2))}<small> / ${f.totaleColli === null ? "–" : num(f.totaleColli)}</small></b><em>${f.totaleColli === null ? "totale fattura non letto" : diverso ? "diverso dal totale fattura" : "uguale al totale fattura"}</em></div>
+      <div class="fq-cella"><i>PRODOTTI</i><b>${num(prodotti)}</b><em>${mancano || "tutto abbinato"}</em></div>
+    </div>
+    ${diverso ? `<p class="avviso-totale" role="status">Totale fattura <b>${num(f.totaleColli)}</b> colli, righe <b>${num(mezzeTesto(lette * 2))}</b>: controlla che non manchi una riga.</p>` : ""}
+    <div class="elenco">${righe}</div>
+    <div class="fattura-azioni conferma-f">
+      ${f.incerto
+        ? `<div class="esito ko">${SVG_KO}<div style="flex:1"><b>CONFERMA NON ARRIVATA</b><span>Riprova: le righe già registrate non si ripetono.</span></div></div>`
+        : ""}
+      <button class="cta" type="button" data-azione="fatt-conferma" ${(!pronta && !f.corpo) || F.invio ? "disabled" : ""}>
+        ${F.invio ? "INVIO IN CORSO…" : f.incerto ? "RIPROVA LA CONFERMA" : `CONFERMA TUTTO${pronta ? ` · ${num(prodotti)}` : ""}`}</button>
+      ${!pronta && !f.corpo ? `<p class="manca">${esc(mancano ? `Prima: ${mancano}.` : "Nessuna riga da caricare.")}</p>` : ""}
+      <button class="secondario fioco largo" type="button" data-azione="fatt-scarta" ${F.invio ? "disabled" : ""}>SCARTA LA FATTURA</button></div>`;
+}
+
+// ---------------------------------------------------------------- tocchi
+
+function aggiornaDomanda() {
+  const v = $("#v-domanda");
+  if (!v) return;
+  v.textContent = mezzeTesto(F.domanda.mezze);
+  $("#u-domanda").textContent = F.domanda.mezze === 2 ? "cassa" : "casse";
+  v.classList.remove("acceso");
+  void v.offsetWidth;
+  v.classList.add("acceso");
+}
+
+function toccoFattura(az, b) {
+  const n = Number(b.dataset.n);
+  const f = S.fatt;
+  const modificabile = f && f.fase === "revisione" && !F.invio;
+  switch (az) {
+    case "fatt-foto":
+    case "fatt-pagina":
+      return apriSelettoreFoto();
+    case "fatt-rifai":
+      F.pagine = [];
+      F.errore = null;
+      F.fase = null;
+      disegna();
+      return apriSelettoreFoto();
+    case "fatt-togli-pagina":
+      F.pagine.splice(n, 1);
+      if (F.pagine.length === 0) F.fase = null;
+      return disegna();
+    case "fatt-leggi":
+      if (doppio("fatt-leggi")) return;
+      return void controllaELeggi();
+    case "fatt-riprova-lettura":
+      if (doppio("fatt-leggi")) return;
+      return void leggiFatturaFoto();
+    case "fatt-leggi-ok":
+      if (doppio("fatt-leggi")) return;
+      $("#finestra").close();
+      return void leggiFatturaFoto();
+    case "fatt-mano":
+      F.fase = null;
+      F.pagine = [];
+      F.errore = null;
+      disegna();
+      return $("#arrivi-a-mano")?.scrollIntoView({ block: "start" });
+    case "fatt-scegli":
+      if (!modificabile) return;
+      if (!S.stato.catalogo) {
+        // /stato di una versione precedente in memoria: si rilegge il catalogo prima di aprire l'elenco
+        return void caricaStato().then(() => S.fatt?.fase === "revisione" && scegliProdotto(n));
+      }
+      return scegliProdotto(n);
+    case "fatt-sel": {
+      const i = F.scelta?.i;
+      if (!modificabile || i == null) return;
+      const p = prodottiScelta().find((x) => x.id === Number(b.dataset.id));
+      if (!p) return;
+      F.scelta = null;
+      $("#finestra").close();
+      assegna(i, p);
+      disegna();
+      return prossimaDomanda();
+    }
+    case "fatt-salta":
+      if (!modificabile) return;
+      f.righe[n].saltata = true;
+      salvaFatt();
+      F.scelta = null;
+      $("#finestra").close();
+      disegna();
+      return prossimaDomanda();
+    case "fatt-ripristina":
+      if (!modificabile) return;
+      f.righe[n].saltata = false;
+      salvaFatt();
+      disegna();
+      if (f.righe[n].prodottoId != null && !Number.isInteger(f.righe[n].mezze)) chiediCasse(n);
+      return;
+    case "fatt-crea":
+      if (!modificabile || !titolare() || F.scelta?.i == null) return;
+      return formCrea(F.scelta.i);
+    case "fatt-reparto":
+      F.reparto = b.dataset.o;
+      for (const x of document.querySelectorAll('[data-azione="fatt-reparto"]')) x.setAttribute("aria-pressed", String(x === b));
+      return;
+    case "fatt-casse":
+      if (!modificabile) return;
+      return chiediCasse(n);
+    case "fatt-piu":
+    case "fatt-meno": {
+      if (!modificabile) return;
+      const r = f.righe[n];
+      r.mezze = Math.max(1, r.mezze + (az === "fatt-piu" ? 1 : -1));
+      salvaFatt();
+      S.accesi.add(`f${n}`);
+      return disegna();
+    }
+    case "fatt-d-piu":
+    case "fatt-d-meno":
+      if (!F.domanda) return;
+      F.domanda.mezze = Math.max(1, F.domanda.mezze + (az === "fatt-d-piu" ? 1 : -1));
+      return aggiornaDomanda();
+    case "fatt-d-ok":
+    case "fatt-d-salta": {
+      if (!F.domanda || !modificabile) return;
+      if (doppio(`${az}|${F.domanda.i}`)) return;
+      const r = f.righe[F.domanda.i];
+      if (az === "fatt-d-ok") r.mezze = F.domanda.mezze;
+      else r.saltata = true;
+      S.accesi.add(`f${F.domanda.i}`);
+      salvaFatt();
+      F.domanda = null;
+      disegna();
+      const [prossima] = righeDaChiedere(f.righe, saltateDi(f.righe));
+      if (prossima === undefined) return $("#finestra").close();
+      return chiediCasse(prossima);
+    }
+    case "fatt-conferma":
+      if (doppio("fatt-conferma")) return;
+      return void confermaFattura();
+    case "fatt-scarta":
+      F.domanda = null;
+      F.scelta = null;
+      return apriFinestra(`<h2 class="rosso">SCARTARE LA FATTURA?</h2>
+        <p class="conferma-testo">${f?.incerto ? "La conferma potrebbe essere già arrivata: controlla gli arrivi dopo. " : ""}Le scelte fatte su questa fattura si perdono. Gli arrivi già registrati restano.</p>
+        <div class="fila"><button class="secondario" type="button" data-azione="annulla">TORNA</button>
+          <button class="secondario rosso pieno" type="button" data-azione="fatt-scarta-ok">SCARTA</button></div>`);
+    case "fatt-scarta-ok":
+      if (F.invio) return;
+      $("#finestra").close();
+      chiudiFattura();
+      disegna();
+      return void caricaArrivi();
+    case "fatt-chiudi":
+      chiudiFattura();
+      disegna();
+      return scrollTo({ top: 0 });
+    case "fatt-spento":
+      if (!titolare()) return;
+      if (S.T.prodotti) return schedaProdotto(Number(b.dataset.id));
+      caricaAnagrafiche().then(() => schedaProdotto(Number(b.dataset.id)));
+      return;
+  }
 }
 
 // ------------------------------------------------------------------ vista Laboratorio
@@ -1782,7 +2570,7 @@ function cambiaRiga(tipo, id, azione) {
 
 const CREANO_OPERAZIONI = new Set([
   "piu", "meno", "zero", "butt-piu", "butt-meno", "arr-conferma", "arr-tutto", "fuori-aggiungi", "lab-salva",
-  "conferma-chiudi",
+  "conferma-chiudi", "fatt-conferma", "fatt-leggi", "fatt-leggi-ok",
 ]);
 
 /** Il giorno del telefono è cambiato dall'ultima lettura di /stato: la data della conta va riletta. */
@@ -1799,6 +2587,7 @@ function spostaAOggi() {
   S.arriviMod = {};
   salva("mag-arrivi-mod", {});
   salva("mag-stato", S.stato);
+  controllaFattura();
 }
 
 function rinnovaGiorno() {
@@ -1930,6 +2719,8 @@ document.addEventListener("click", (e) => {
       return disegna();
     case "annulla":
       S.T.form = null;
+      F.domanda = null;
+      F.scelta = null;
       return $("#finestra").close();
     case "conferma-chiudi": {
       const f = $("#finestra");
@@ -1977,13 +2768,41 @@ document.addEventListener("click", (e) => {
       return disegna();
     case "fuori-aggiungi": {
       if (doppio("fuori")) return;
-      const pid = S.fuori.prodottoId ?? S.stato.prodotti[0]?.id;
-      if (pid == null) return;
+      const pid = S.fuori.prodottoId ?? [...catalogo()]
+        .sort((x, y) => (y.attivo - x.attivo) || x.nome.localeCompare(y.nome, "it"))[0]?.id;
+      if (pid == null) return avviso("Nessun prodotto in anagrafica: avvisa Raffaele.", "errore");
       registraArrivo(pid, S.fuori.mezze, "fuori_ordine");
       S.fuori = { prodottoId: pid, mezze: 2 };
       disegna();
       return void spingi();
     }
+    case "fatt-foto":
+    case "fatt-pagina":
+    case "fatt-rifai":
+    case "fatt-leggi":
+    case "fatt-riprova-lettura":
+    case "fatt-leggi-ok":
+    case "fatt-togli-pagina":
+    case "fatt-mano":
+    case "fatt-scegli":
+    case "fatt-sel":
+    case "fatt-salta":
+    case "fatt-ripristina":
+    case "fatt-crea":
+    case "fatt-reparto":
+    case "fatt-casse":
+    case "fatt-piu":
+    case "fatt-meno":
+    case "fatt-d-piu":
+    case "fatt-d-meno":
+    case "fatt-d-ok":
+    case "fatt-d-salta":
+    case "fatt-conferma":
+    case "fatt-scarta":
+    case "fatt-scarta-ok":
+    case "fatt-chiudi":
+    case "fatt-spento":
+      return toccoFattura(az, b);
     case "prep":
       if (S.lab.sel !== id) scegliPreparato(id);
       return disegna();
@@ -2041,6 +2860,10 @@ function installata() {
 }
 
 document.addEventListener("submit", (e) => {
+  if (e.target.id === "form-crea") {
+    e.preventDefault();
+    return void creaProdottoFattura(e.target);
+  }
   if (["form-prodotto", "form-preparato", "form-config"].includes(e.target.id)) {
     e.preventDefault();
     return void inviaScheda(e.target);
@@ -2084,6 +2907,7 @@ if ("serviceWorker" in navigator) {
 
 // avvio senza rete il giorno dopo: si riparte da una conta vuota di oggi, mai dalle righe di ieri
 if (S.stato && giornoCambiato()) spostaAOggi();
+controllaFattura();
 if (S.stato) {
   S.stato = applicaCoda(S.stato);
   const c = carica("mag-chiusura", null);
